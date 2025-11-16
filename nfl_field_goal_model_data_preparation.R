@@ -94,12 +94,6 @@ pbp_fg_model$weather_wind_end_pos <- str_locate(pbp_fg_model$weather, pattern = 
 pbp_fg_model$temperature <- NA
 pbp_fg_model$wind_string <- NA
 
-# extract temperature (in degrees fahrenheit) from string of weather
-#for(i in 1:nrow(pbp_fg_model)) {
-#  pbp_fg_model$temperature[i] <- substr(pbp_fg_model$weather[i], (pbp_fg_model$weather_temp_end_pos[i] + 1), (pbp_fg_model$weather_degree_pos[i] - 1))
-#  pbp_fg_model$wind_string[i] <- substr(pbp_fg_model$weather[i], (pbp_fg_model$weather_wind_end_pos[i] + 1), nchar(pbp_fg_model$weather[i]))
-#}
-
 # rewrite temperature and wind string loop as purrr map
 pbp_fg_model <- pbp_fg_model |>
   mutate(temperature = str_sub(weather, start = weather_temp_end_pos + 1, end = weather_degree_pos - 1))
@@ -115,21 +109,6 @@ pbp_fg_model$wind_gusts_indicator <- NA
 pbp_fg_model$wind_gusts_indicator <- grepl("gusts", pbp_fg_model$wind_string)
 pbp_fg_model$wind_mph <- NA
 pbp_fg_model$wind_gusts_mph <- NA
-
-# need to remove "mph" from wind string
-# for(i in 1:nrow(pbp_fg_model)) {
-#   wind_string_temp <- str_replace_all(pbp_fg_model$wind_string[i], pattern = " mph", replacement = "")
-#   wind_string_temp_split <- strsplit(wind_string_temp, split = ", ")[[1]]
-#   
-#   # split wind into direction and mph
-#   wind_mph_temp <- str_split(string = wind_string_temp_split[1], pattern = " ")[[1]][2]
-#   
-#   pbp_fg_model$wind_mph[i] <- wind_mph_temp
-#   
-#   if(pbp_fg_model$wind_gusts_indicator[i] == TRUE) {
-#     pbp_fg_model$wind_gusts_mph[i] <- str_replace_all(wind_string_temp_split[2], pattern = "gusts to ", replacement = "")
-#   }
-# }
 
 # remove " mph" from the wind string column
 pbp_fg_model <- pbp_fg_model |>
@@ -206,10 +185,6 @@ pbp_fg_model <- pbp_fg_model |>
 # creating variables for long snapper changes --------------------------------------------------------------------------
 
 # extracting holder and long snapper from play description
-#pbp_fg_model$snapper <- NA
-#pbp_fg_model$holder <- NA
-#pbp_fg_model$snapper_jersey_number <- NA
-#pbp_fg_model$holder_jersey_number <- NA
 
 pbp_fg_model <- pbp_fg_model |>
   mutate(snapper_string_pos_start = str_locate(desc, pattern = "Center-")[, "start"]) |>
@@ -241,63 +216,6 @@ pbp_fg_model <- pbp_fg_model |>
   select(-c("holder_blank"))
 
 pbp_fg_model |> select(desc, snapper_jersey_number, snapper_name, holder_jersey_number, holder_name)
-
-# extract holder and snapper from play description and store in pbp data as new fields
-# for(i in 1:nrow(pbp_fg_model)) {
-#   # find location within play description of center (long snapper) and holder prefixes
-#   snapper_string_pos <- str_locate(pbp_fg_model$desc[i], pattern = "Center-")
-#   holder_string_pos <- str_locate(pbp_fg_model$desc[i], pattern = ", Holder-")
-#   
-#   # string containing snapper and jersey number
-#   snapper_and_number_temp <- substr(pbp_fg_model$desc[i], start = snapper_string_pos[2] + 1, stop = holder_string_pos[1] - 1)
-#   snapper_name_temp <- substr(x = snapper_and_number_temp, start = str_locate(snapper_and_number_temp, "-")[1] + 1, 
-#                               stop = nchar(snapper_and_number_temp))
-#   
-#   # string containing holder and jersey number
-#   holder_and_number_temp <- substr(pbp_fg_model$desc[i], start = holder_string_pos[2] + 1, stop = nchar(pbp_fg_model$desc[i]))
-#   
-#   # position of the period after the holder name
-#   ending_period_pos <- str_locate_all(holder_and_number_temp, pattern = c("\\."))[[1]][2,1]
-#   dash_pos <- str_locate(holder_and_number_temp, pattern = "-")[1]
-#   
-#   holder_name_temp <- substr(holder_and_number_temp, start = (dash_pos + 1), stop = (ending_period_pos - 1))
-#   
-#   pbp_fg_model$snapper[i] <- snapper_name_temp
-#   pbp_fg_model$holder[i] <- holder_name_temp
-#   
-#   # if there is a penalty or information after the holder name contained after comma in play description
-#   if(grepl(",", pbp_fg_model$holder[i]) == TRUE) {
-#     comma_position_within_holder <- str_locate(pbp_fg_model$holder[i], pattern = ",")
-#     
-#     pbp_fg_model$holder[i] <- substr(pbp_fg_model$holder[i], 1, (str_locate(pbp_fg_model$holder[i], ",")[1] - 1))
-#   }
-#   
-#   # snapper_holder_temp <- strsplit(pbp_fg_model$desc[i], split = "Center-")[[1]][2]
-#   # 
-#   # # remove string ', Holder' from play description substring
-#   # snapper_holder_temp_replaced <- str_replace(snapper_holder_temp, ", Holder", "")
-#   # 
-#   # snapper_holder_string_split <- strsplit(snapper_holder_temp_replaced, split = "-")[[1]]
-#   # 
-#   # pbp_fg_model$snapper[i] <- snapper_holder_string_split[2]
-#   # pbp_fg_model$holder[i] <- snapper_holder_string_split[4]
-# }
-
-# looking for changes in long snapper from previous season
-#pbp_fg_model$snapper_change_from_previous_season <- NA
-
-# need to join to the previous season, same team
-
-# loop through each row to check whether the team has a different snapper than those in previous season
-# for(i in 1:nrow(pbp_fg_model)) {
-#   
-#   # team field goal attempts and associated data from previous season
-#   team_previous_season_fg_attempts <- pbp_fg_model |>
-#     filter(season == pbp_fg_model$season[i] - 1) |>
-#     filter(posteam == pbp_fg_model$posteam[i])
-#   
-#   pbp_fg_model$snapper_change_from_previous_season[i] <- ifelse(pbp_fg_model$snapper[i] %in% team_previous_season_fg_attempts$snapper, 0, 1)
-# }
 
 # find the long snapper in the first game of the season for each team
 ## making a simplifying assumption this is their first choice long snapper for the season
