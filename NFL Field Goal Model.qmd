@@ -1,0 +1,206 @@
+---
+title: "NFL Field Goal Probability Model"
+author: "Rich Ramsey"
+format: html
+editor: visual
+---
+
+## Running Code
+
+When you click the **Render** button a document will be generated that includes both content and the output of embedded code. You can embed code like this:
+
+You can add options to executable code like this
+
+```{r}
+#| echo: false
+2 * 2
+```
+
+The `echo: false` option disables the printing of code (only output is displayed).
+
+```{r}
+setwd("C:/Users/richr/OneDrive/Documents/R")
+```
+
+First, let's load in the necessary packages.
+
+```{r}
+packages <- c("tidyverse", "magrittr", "gt", "xgboost", "ROCR",
+              "cowplot",
+              #"rstanarm", "rjags", "invgamma", 
+              #"bayesplot", "tidybayes", "quantreg", "Ckmeans.1d.dp",
+              "nflfastR")
+
+install.packages(setdiff(packages, rownames(installed.packages())))
+
+library(tidyverse)
+library(gt)
+library(nflfastR)
+library(ROCR)
+library(xgboost)
+library(cowplot)
+library(pROC)
+library(jtools)
+library(ggrepel)
+```
+
+## Getting the Data
+
+First, the roster data is used to get each team's long snapper by season.
+
+```{r}
+# team logos
+nfl_logos <- nflfastR::teams_colors_logos
+
+# from NFL FastR Readme
+roster_data <- nflfastR::fast_scraper_roster(2014:2024)
+roster_data$gsis_id <- str_trim(roster_data$gsis_id, side = c("left"))
+
+roster_data_ls <- roster_data %>%
+  filter(position == "LS") %>%
+  filter(!is.na(espn_id)) #%>% filter(status != "CUT")
+
+roster_data_ls <- roster_data %>%
+  #filter(position == "LS") %>%
+  filter(depth_chart_position == "LS") %>%
+  filter(!is.na(espn_id)) #%>% filter(status != "CUT")
+```
+
+I got play-by-play data through the wonderful NFLReadr package.
+
+```{r}
+seasons <- 2015:2024
+
+pbp <- nflfastR::load_pbp(seasons)
+```
+
+From that, I selected only the field goal plays from that and removed blocked field goals from that data set.
+
+```{r}
+pbp_fg <- pbp %>% filter(play_type %in% c("field_goal"))
+
+# filter out blocked field goals
+pbp_fg <- pbp_fg %>% filter(field_goal_result != "blocked")
+```
+
+Next, I filtered out the handful of records with missing weather data. Most were at teams with indoor stadia.
+
+```{r}
+# only 8 of these have the roof open (and potentially exposed to weather) - all are in Dallas in 2023 (could just remove them?)
+pbp_fg_model <- pbp_fg %>% filter(!(is.na(weather) & roof %in% c("outdoors", "open")))
+
+# this is where the variables for possible use in model fitting are selected 
+pbp_fg_model <- pbp_fg_model %>% select(field_goal_result, kicker_player_name, play_type, 
+                                        season, season_type, week, posteam, home_team, 
+                                        posteam_score, defteam_score, score_differential,
+                                        yardline_100, weather, roof, surface, temp, wind, 
+                                        stadium_id, qtr, game_half, half_seconds_remaining, 
+                                        game_seconds_remaining, desc, drive_play_count, 
+                                        drive_time_of_possession) %>%
+  mutate(field_goal_result_binary = ifelse(field_goal_result == "made", 1, 0)) %>%
+  mutate(outdoor_indicator = ifelse(!is.na(roof), ifelse(roof %in% c("outdoors", "open"), 1, 0), 1)) %>%
+  mutate(postseason_indicator = ifelse(season_type == "POST", 1, 0)) %>%
+  mutate(denver_home_indicator = ifelse(home_team == "DEN", 1, 0)) %>%
+  mutate(score_differential_absolute_value = abs(score_differential)) %>%
+  mutate(field_goal_distance = yardline_100 + 17)
+```
+
+With all that in place, let's move on to exploring the data and better understanding field goals.
+
+## Exploratory Analysis
+
+Let's start with a quick look at field goal percentage by distance.
+
+```{r}
+pbp_fg_model %>%
+  #mutate(fg_distance = yardline_100 + 17) %>%
+  group_by(field_goal_distance) %>%
+  summarize(fg_attempts = n(),
+            fg_percent = mean(field_goal_result_binary, na.rm = TRUE)) %>%
+  ggplot(aes(x = field_goal_distance, y = fg_percent)) +
+  geom_point(aes(size = fg_attempts)) +
+  geom_smooth() +
+  scale_y_continuous(labels = scales::percent) +
+  theme_bw() +
+  labs(title = "Field Goal % by Distance",
+       x = "Distance (yards)",
+       y = "Field Goal %",
+       size = "Field Goal Attempts")
+```
+
+This shows the decreasing accuracy of longer field goals, to no surprise. While distance is obviously a strong predictor of field goal probability, we know there's more to the story. Let's look at field goals by distance and compare indoor and outdoor stadia.
+
+```{r}
+# field goals by distance and indoor/outdoor
+plot_fg_distance_indoor_outdoor <- pbp_fg_model %>%
+  #mutate(fg_distance = yardline_100 + 17) %>%
+  mutate(outdoor_indicator_string = ifelse(outdoor_indicator == 1, "Outdoor", "Indoor")) %>%
+  group_by(field_goal_distance, outdoor_indicator_string) %>%
+  summarize(fg_attempts = n(),
+            fg_percent = mean(field_goal_result_binary, na.rm = TRUE)) %>%
+  ggplot(aes(x = field_goal_distance, y = fg_percent)) +
+  geom_point(aes(size = fg_attempts)) +
+  geom_smooth() +
+  scale_y_continuous(labels = scales::percent) +
+  theme_bw() +
+  labs(title = "Field Goal % by Distance",
+       x = "Distance (yards)",
+       y = "Field Goal %",
+       size = "Field Goal Attempts") +
+  facet_wrap(~ outdoor_indicator_string)
+
+plot_fg_distance_indoor_outdoor
+```
+
+Have kickers become more effective at making field goals across distances over the past seasons?
+
+```{r}
+# field goals by distance trend over seasons
+pbp_fg_model %>%
+  #mutate(fg_distance = yardline_100 + 17) %>%
+  mutate(fg_distance_cut = cut(field_goal_distance, breaks = c(0, 25, 30, 35, 40, 45, 50, 55, 99), include.lowest = TRUE, right = FALSE)) %>%
+  group_by(fg_distance_cut, season) %>%
+  summarize(fg_attempts = n(),
+            fg_percent = mean(field_goal_result_binary, na.rm = TRUE)) %>%
+  ggplot(aes(x = season, y = fg_percent, color = fg_distance_cut)) +
+  geom_line(linewidth = 2) +
+  geom_point(size = 3) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  scale_colour_viridis_d() +
+  theme_bw() +
+  labs(title = "Field Goal % by Distance",
+       x = "Season",
+       y = "Field Goal %",
+       size = "Field Goal Attempts")
+```
+
+How does that change when we split it by indoor and outdoor attempts?
+
+```{r}
+plot_fg_distance_by_season <- pbp_fg_model %>%
+  #mutate(fg_distance = yardline_100 + 17) %>%
+  mutate(outdoor_indicator_string = ifelse(outdoor_indicator == 1, "Outdoor", "Indoor")) %>%
+  mutate(fg_distance_cut = cut(field_goal_distance, breaks = c(0, 25, 30, 35, 40, 45, 50, 55, 99), include.lowest = TRUE, right = FALSE)) %>%
+  group_by(fg_distance_cut, outdoor_indicator_string, season) %>%
+  summarize(fg_attempts = n(),
+            fg_percent = mean(field_goal_result_binary, na.rm = TRUE)) %>%
+  ggplot(aes(x = season, y = fg_percent, color = outdoor_indicator_string)) +
+  geom_line(linewidth = 2) +
+  geom_point(size = 3) +
+  geom_smooth() +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  scale_colour_viridis_d() +
+  theme_bw() +
+  labs(title = "Field Goal % by Distance",
+       x = "Season",
+       y = "Field Goal %",
+       size = "Field Goal Attempts") + facet_wrap(~ fg_distance_cut)
+
+plot_fg_distance_by_season
+```
+
+Kickers may be getting better.
+
+## Data Cleaning
+
+Before fitting the models, I needed to do some data cleaning to get the wind, temperature, and other data that might be used in the models.
